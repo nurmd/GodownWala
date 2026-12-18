@@ -65,6 +65,9 @@ class MainActivity : Activity() {
             }
             registerReceiver(bluetoothDiscoveryReceiver, filter)
         } catch (_: Exception) {}
+        try {
+            registerReceiver(bluetoothBondReceiver, IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED))
+        } catch (_: Exception) {}
         webView.loadUrl("file:///android_asset/index.html")
         handleIntent(intent)
     }
@@ -165,6 +168,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         try { unregisterReceiver(bluetoothDiscoveryReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(bluetoothBondReceiver) } catch (_: Exception) {}
         try {
             webView.stopLoading()
             webView.loadUrl("about:blank")
@@ -299,6 +303,38 @@ class MainActivity : Activity() {
 
     private val discoveredDevices = java.util.concurrent.ConcurrentHashMap<String, String>()
     private var isScanning = false
+    private var pendingBondAddress: String? = null
+
+    /**
+     * Pairing is asynchronous: createBond() only starts it. The result comes
+     * back here and is forwarded to the web UI so it can save the printer and
+     * report success/failure instead of guessing.
+     */
+    private val bluetoothBondReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: Intent?) {
+            if (intent?.action != BluetoothDevice.ACTION_BOND_STATE_CHANGED) return
+            val device = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+            } ?: return
+            val address = try { device.address } catch (_: SecurityException) { null } ?: return
+            if (pendingBondAddress != null && address != pendingBondAddress) return
+            val state = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE)
+            if (state == BluetoothDevice.BOND_BONDING) return
+            pendingBondAddress = null
+            val name = try { device.name ?: "Unknown Device" } catch (_: SecurityException) { "Unknown Device" }
+            val bonded = state == BluetoothDevice.BOND_BONDED
+            runOnUiThread {
+                webView.evaluateJavascript(
+                    "window.onBluetoothBondChanged && window.onBluetoothBondChanged(" +
+                        "${org.json.JSONObject.quote(address)}, ${org.json.JSONObject.quote(name)}, $bonded);",
+                    null
+                )
+            }
+        }
+    }
 
     private val bluetoothDiscoveryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: Intent?) {
@@ -334,6 +370,7 @@ class MainActivity : Activity() {
         private const val KEY_PRINTER_NAME = "active_printer_name"
         private const val KEY_PRINTER_ADDR = "active_printer_address"
         private const val KEY_PRINT_OPTIONS = "active_print_options"
+        private const val KEY_SAVED_PRINTERS = "saved_printers"
         private const val KEY_CLOUD_URL = "cloud_sync_url"
         private const val KEY_CURRENT_USER = "current_user_json"
         private const val PERM_REQUEST_CODE = 2001
@@ -389,6 +426,42 @@ class MainActivity : Activity() {
                 requestPermissions(perms.toTypedArray(), PERM_REQUEST_CODE)
             }
         }
+    }
+
+    /** Printers saved into the selector, as a JSON array of {name,address}. */
+    fun getSavedPrinterEntries(): org.json.JSONArray {
+        val raw = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_SAVED_PRINTERS, "[]") ?: "[]"
+        return try { org.json.JSONArray(raw) } catch (_: Exception) { org.json.JSONArray() }
+    }
+
+    fun savePrinterEntry(name: String, address: String) {
+        if (address.isBlank()) return
+        val entries = getSavedPrinterEntries()
+        val cleaned = org.json.JSONArray()
+        val entry = JSONObject()
+        entry.put("name", name.ifBlank { "Bluetooth Printer" })
+        entry.put("address", address)
+        cleaned.put(entry)
+        for (i in 0 until entries.length()) {
+            val old = entries.optJSONObject(i) ?: continue
+            if (old.optString("address").equals(address, ignoreCase = true)) continue
+            if (cleaned.length() >= 20) break
+            cleaned.put(old)
+        }
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_SAVED_PRINTERS, cleaned.toString()).apply()
+    }
+
+    fun removePrinterEntry(address: String) {
+        val entries = getSavedPrinterEntries()
+        val kept = org.json.JSONArray()
+        for (i in 0 until entries.length()) {
+            val old = entries.optJSONObject(i) ?: continue
+            if (old.optString("address").equals(address, ignoreCase = true)) continue
+            kept.put(old)
+        }
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_SAVED_PRINTERS, kept.toString()).apply()
     }
 
     fun getSavedPrinterName(): String {
@@ -1367,11 +1440,10 @@ class MainActivity : Activity() {
                 val adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter()
                 val isSupported = adapter != null
                 val isEnabled = adapter?.isEnabled == true
-                // Note: we just assume permission for simplicity in this mock unless actually requested
-                val hasPerm = if (Build.VERSION.SDK_INT >= 31) checkSelfPermission("android.permission.BLUETOOTH_CONNECT") == PackageManager.PERMISSION_GRANTED else true
                 root.put("supported", isSupported)
                 root.put("enabled", isEnabled)
-                root.put("hasPermission", hasPerm)
+                root.put("hasPermission", hasBluetoothPermission())
+                root.put("hasScanPermission", hasScanPermission())
                 root.put("isScanning", isScanning)
 
                 val activeObj = JSONObject()
@@ -1511,17 +1583,89 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun selectPrinter(name: String, address: String): String {
-            saveActivePrinter(name, address)
-            val resolvedWidth = resolvePaperWidth(name, address)
-            savePaperWidthForDevice(address, resolvedWidth)
-            savePaperWidthForDevice(name, resolvedWidth)
-            showToast("Selected Printer: $name")
-            vibrate(30)
             val res = JSONObject()
-            res.put("success", true)
-            res.put("name", name)
-            res.put("address", address)
-            res.put("paperWidthMm", resolvedWidth)
+            try {
+                if (address.isBlank()) {
+                    res.put("success", false)
+                    res.put("error", "No printer address")
+                    return res.toString()
+                }
+                if (!hasBluetoothPermission()) {
+                    res.put("success", false)
+                    res.put("error", "Bluetooth permission required")
+                    res.put("needsPermission", true)
+                    return res.toString()
+                }
+                saveActivePrinter(name, address)
+                savePrinterEntry(name, address)
+                val resolvedWidth = resolvePaperWidth(name, address)
+                savePaperWidthForDevice(address, resolvedWidth)
+                savePaperWidthForDevice(name, resolvedWidth)
+                showToast("Selected Printer: $name")
+                vibrate(30)
+                res.put("success", true)
+                res.put("name", name)
+                res.put("address", address)
+                res.put("paperWidthMm", resolvedWidth)
+            } catch (e: Exception) {
+                res.put("success", false)
+                res.put("error", e.message ?: "Could not select printer")
+            }
+            return res.toString()
+        }
+
+        @JavascriptInterface
+        fun getSavedPrinters(): String {
+            val array = JSONArray()
+            try {
+                val entries = getSavedPrinterEntries()
+                val activeAddr = getSavedPrinterAddress()
+                for (i in 0 until entries.length()) {
+                    val e = entries.optJSONObject(i) ?: continue
+                    val addr = e.optString("address")
+                    if (addr.isBlank()) continue
+                    val name = e.optString("name", "Bluetooth Printer")
+                    val obj = JSONObject()
+                    obj.put("name", name)
+                    obj.put("address", addr)
+                    obj.put("isSelected", addr.equals(activeAddr, ignoreCase = true))
+                    obj.put("paperWidthMm", resolvePaperWidth(name, addr))
+                    array.put(obj)
+                }
+            } catch (_: Exception) {}
+            return array.toString()
+        }
+
+        @JavascriptInterface
+        fun savePrinterToSelector(name: String, address: String): String {
+            val res = JSONObject()
+            try {
+                if (address.isBlank()) {
+                    res.put("success", false)
+                    res.put("error", "No printer address")
+                    return res.toString()
+                }
+                savePrinterEntry(name, address)
+                res.put("success", true)
+                res.put("name", name)
+                res.put("address", address)
+            } catch (e: Exception) {
+                res.put("success", false)
+                res.put("error", e.message ?: "Could not save printer")
+            }
+            return res.toString()
+        }
+
+        @JavascriptInterface
+        fun removePrinterFromSelector(address: String): String {
+            val res = JSONObject()
+            try {
+                removePrinterEntry(address)
+                res.put("success", true)
+            } catch (e: Exception) {
+                res.put("success", false)
+                res.put("error", e.message ?: "Could not remove printer")
+            }
             return res.toString()
         }
 
@@ -1543,19 +1687,58 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
-        fun pairBluetoothDevice(address: String) {
+        fun pairBluetoothDevice(address: String): String {
+            val res = JSONObject()
             try {
-                val connectGranted = if (Build.VERSION.SDK_INT >= 31) {
-                    checkSelfPermission("android.permission.BLUETOOTH_CONNECT") == PackageManager.PERMISSION_GRANTED
-                } else true
-                if (!connectGranted) {
-                    showToast("Bluetooth permission required to pair devices")
-                    return
+                if (address.isBlank()) {
+                    res.put("success", false)
+                    res.put("error", "No device address")
+                    return res.toString()
+                }
+                if (!hasBluetoothPermission()) {
+                    res.put("success", false)
+                    res.put("error", "Bluetooth permission required to pair devices")
+                    res.put("needsPermission", true)
+                    return res.toString()
                 }
                 val adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter()
-                val device = adapter?.getRemoteDevice(address)
-                device?.createBond()
-            } catch (e: Exception) {}
+                if (adapter == null) {
+                    res.put("success", false)
+                    res.put("error", "Bluetooth not supported on this device")
+                    return res.toString()
+                }
+                if (!adapter.isEnabled) {
+                    res.put("success", false)
+                    res.put("error", "Bluetooth is turned off")
+                    return res.toString()
+                }
+                val device = adapter.getRemoteDevice(address)
+                if (device.bondState == BluetoothDevice.BOND_BONDED) {
+                    res.put("success", true)
+                    res.put("bonded", true)
+                    res.put("name", try { device.name } catch (_: SecurityException) { null })
+                    return res.toString()
+                }
+                pendingBondAddress = address
+                val started = device.createBond()
+                if (!started) pendingBondAddress = null
+                res.put("success", started)
+                res.put("bonding", started)
+                if (!started) res.put("error", "Could not start pairing")
+            } catch (e: SecurityException) {
+                pendingBondAddress = null
+                res.put("success", false)
+                res.put("error", "Bluetooth permission denied")
+            } catch (e: IllegalArgumentException) {
+                pendingBondAddress = null
+                res.put("success", false)
+                res.put("error", "Invalid device address")
+            } catch (e: Exception) {
+                pendingBondAddress = null
+                res.put("success", false)
+                res.put("error", e.message ?: "Pairing failed")
+            }
+            return res.toString()
         }
 
         /**

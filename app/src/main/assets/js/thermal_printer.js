@@ -562,10 +562,156 @@ function refreshBluetoothPrinters() {
     }
 
     loadPairedPrinters();
+    loadSavedPrinters();
   } catch (e) {
     console.error("[Printer] Error refreshing bluetooth printers:", e);
   }
 }
+
+/**
+ * Asks for the Bluetooth permissions when they are missing.
+ * Returns true when scanning/pairing can proceed right away.
+ */
+function ensureBtPermissionOrAsk() {
+  try {
+    const status = JSON.parse(bridge().getBluetoothStatus() || '{}');
+    if (status.hasPermission && status.hasScanPermission !== false) return true;
+  } catch (e) {
+    return true;
+  }
+  try { bridge().requestBluetoothPermission(); } catch (e) {}
+  showToast('Allow Nearby devices access, then try again');
+  return false;
+}
+
+/**
+ * Printers saved into the selector, persisted natively so they survive
+ * restarts and stay available before a scan.
+ */
+function loadSavedPrinters() {
+  const list = document.getElementById('savedPrintersList');
+  const badge = document.getElementById('savedCountBadge');
+  if (!list || !bridge() || !bridge().getSavedPrinters) {
+    if (list) list.innerHTML = '<div class="text-[11px] text-on-surface-variant text-center py-2.5">Printer selector requires the app.</div>';
+    return;
+  }
+
+  let saved = [];
+  try { saved = JSON.parse(bridge().getSavedPrinters() || '[]'); } catch (e) { saved = []; }
+  if (!Array.isArray(saved)) saved = [];
+  if (badge) badge.textContent = `${saved.length} saved`;
+
+  if (saved.length === 0) {
+    list.innerHTML = `
+      <div class="text-[11px] text-on-surface-variant text-center py-2.5 bg-surface-container-lowest rounded-xl border border-surface-container-high border-dashed">
+        No printers saved yet. Tap <span class="font-bold">+</span> on a discovered device to add it here.
+      </div>`;
+    return;
+  }
+
+  list.innerHTML = '';
+  saved.forEach(dev => {
+    const isCurrent = dev.isSelected || (activePrinterAddress && dev.address === activePrinterAddress);
+    const item = document.createElement('div');
+    item.className = `p-2.5 rounded-xl border ${isCurrent ? 'bg-primary/5 border-primary' : 'bg-surface-container-lowest border-surface-container-high'}`;
+    item.innerHTML = `
+      <div class="flex items-center justify-between">
+        <div class="flex items-center gap-2 min-w-0 pr-2">
+          <div class="w-8 h-8 rounded-lg ${isCurrent ? 'bg-primary text-on-primary' : 'bg-surface-container text-on-surface-variant'} flex items-center justify-center shrink-0">
+            <span class="material-symbols-outlined text-[18px]">print</span>
+          </div>
+          <div class="min-w-0">
+            <div class="flex items-center gap-1.5">
+              <span class="text-[13px] font-bold text-on-surface truncate">${escapeHtml(dev.name)}</span>
+              ${isCurrent ? '<span class="px-1.5 py-0.2 bg-primary text-on-primary text-[8px] font-bold uppercase rounded">Active</span>' : ''}
+            </div>
+            <p class="text-[10px] font-mono text-on-surface-variant truncate"></p>
+          </div>
+        </div>
+        <div class="flex items-center gap-1 shrink-0">
+          ${!isCurrent ? `
+            <button data-action="select" class="px-2.5 py-1 bg-primary text-on-primary font-bold text-[11px] rounded-lg uppercase tracking-wide active:scale-95">
+              Select
+            </button>` : ''}
+          <button data-action="remove" class="p-1 rounded-lg bg-surface-container text-on-surface-variant active:scale-95" title="Remove">
+            <span class="material-symbols-outlined text-[16px]">delete</span>
+          </button>
+        </div>
+      </div>
+    `;
+    item.querySelector('p.font-mono').textContent = dev.address + (dev.paperWidthMm ? ` · ${dev.paperWidthMm}mm` : '');
+    item.querySelectorAll('button[data-action]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (btn.dataset.action === 'select') selectPrinter(dev.name, dev.address);
+        else removeSavedPrinter(dev.address);
+      });
+    });
+    list.appendChild(item);
+  });
+}
+
+function removeSavedPrinter(address) {
+  if (!bridge()) return;
+  try {
+    const res = JSON.parse(bridge().removePrinterFromSelector(address) || '{}');
+    showToast(res.success ? 'Printer removed from selector' : (res.error || 'Could not remove printer'));
+  } catch (e) {
+    showToast('Could not remove printer');
+  }
+  loadSavedPrinters();
+}
+
+function savePrinterToSelector(name, address) {
+  if (!bridge() || !address) return;
+  try {
+    const res = JSON.parse(bridge().savePrinterToSelector(name, address) || '{}');
+    if (res.success) {
+      showToast(`${name} added to printer selector`);
+      loadSavedPrinters();
+    } else {
+      showToast(res.error || 'Could not save printer');
+    }
+  } catch (e) {
+    showToast('Could not save printer');
+  }
+}
+
+/**
+ * Adds a discovered device to the selector: pairs when needed, then saves.
+ * Pairing is async, so the save happens from onBluetoothBondChanged.
+ */
+function addPrinterToSelector(name, address) {
+  vibrate(20);
+  if (!bridge() || !address) return;
+  if (!ensureBtPermissionOrAsk()) return;
+
+  let pairRes = {};
+  try { pairRes = JSON.parse(bridge().pairBluetoothDevice(address) || '{}'); }
+  catch (e) { pairRes = { success: false, error: e && e.message }; }
+
+  if (pairRes.success === false) {
+    if (pairRes.needsPermission) { try { bridge().requestBluetoothPermission(); } catch (e) {} }
+    showToast(pairRes.error || 'Pairing failed');
+    return;
+  }
+  if (pairRes.bonded) {
+    savePrinterToSelector(name, address);
+  } else {
+    showToast(`Pairing ${name}… confirm the PIN if asked`);
+  }
+}
+
+/**
+ * Native pairing result. Only fires for the device being paired.
+ */
+window.onBluetoothBondChanged = function(address, name, bonded) {
+  if (bonded) {
+    savePrinterToSelector(name, address);
+    refreshBluetoothPrinters();
+  } else {
+    showToast(`Pairing failed for ${name}. Check the printer is on and in range.`);
+  }
+};
 
 /**
  * Loads paired devices from Android system settings.
@@ -795,6 +941,9 @@ function renderDiscoveredPrinters() {
         </div>
       </div>
       <div class="flex items-center gap-1 shrink-0">
+        <button data-action="add" class="p-1.5 rounded-lg bg-primary text-on-primary active:scale-95 shadow-xs" title="Add to printer selector">
+          <span class="material-symbols-outlined text-[16px]">add</span>
+        </button>
         <button data-action="pair" class="px-2.5 py-1 bg-tertiary text-on-tertiary font-bold text-[11px] rounded-lg uppercase tracking-wide active:scale-95 shadow-xs flex items-center gap-1">
           <span class="material-symbols-outlined text-[14px]">link</span>
           <span>Pair</span>
@@ -802,6 +951,9 @@ function renderDiscoveredPrinters() {
       </div>
     `;
     item.querySelector('span.font-mono').textContent = addr;
+    item.querySelector('button[data-action="add"]').addEventListener('click', () => {
+      addPrinterToSelector(name, addr);
+    });
     item.querySelector('button[data-action="pair"]').addEventListener('click', () => {
       pairAndSelectDevice(name, addr);
     });
@@ -810,22 +962,39 @@ function renderDiscoveredPrinters() {
 }
 
 function selectPrinter(name, address) {
-  if (bridge()) {
-    const resStr = bridge().selectPrinter(name, address);
-    const res = JSON.parse(resStr);
+  if (!bridge()) return;
+  if (!address) { showToast('This printer has no address'); return; }
+  try {
+    const res = JSON.parse(bridge().selectPrinter(name, address) || '{}');
     if (res.success) {
       updatePrinterDisplayUI(name, address, res.paperWidthMm);
       loadPairedPrinters();
+      loadSavedPrinters();
+    } else {
+      if (res.needsPermission) { try { bridge().requestBluetoothPermission(); } catch (e) {} }
+      showToast(res.error || 'Could not select printer');
     }
+  } catch (e) {
+    showToast('Could not select printer');
   }
 }
 
 function pairAndSelectDevice(name, address) {
-  if (bridge()) {
-    bridge().pairBluetoothDevice(address);
-    bridge().selectPrinter(name, address);
-    updatePrinterDisplayUI(name, address);
-    setTimeout(refreshBluetoothPrinters, 2000);
+  if (!bridge() || !address) return;
+  if (!ensureBtPermissionOrAsk()) return;
+
+  let pairRes = {};
+  try { pairRes = JSON.parse(bridge().pairBluetoothDevice(address) || '{}'); }
+  catch (e) { pairRes = { success: false, error: e && e.message }; }
+
+  if (pairRes.success === false) {
+    showToast(pairRes.error || 'Pairing failed');
+    return;
+  }
+  if (pairRes.bonded) {
+    selectPrinter(name, address);
+  } else {
+    showToast(`Pairing ${name}… select it once paired`);
   }
 }
 
