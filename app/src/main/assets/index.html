@@ -537,8 +537,9 @@
     })();
   </script>
   <link rel="stylesheet" href="css/theme-mockup.css"/>
+  <link rel="stylesheet" href="css/tablet.css"/>
 </head>
-<body class="bg-surface text-on-surface flex flex-col h-screen w-screen overflow-hidden">
+<body class="app-shell bg-surface text-on-surface">
   <!-- Startup Splash Screen with Smooth Fluid Animation: Follows Application Theme -->
   <div id="appSplashScreen" class="fixed inset-0 z-[999] flex flex-col items-center justify-between p-8 bg-surface text-on-surface select-none transition-all duration-700 ease-out">
     
@@ -785,11 +786,13 @@
       </div>
 
       <!-- Today's activity -->
-      <div class="section-header">
-        <span class="section-title">Today's Activity</span>
-        <button onclick="switchTab('stock')" class="section-link">View All</button>
+      <div class="dash-activity-col">
+        <div class="section-header">
+          <span class="section-title">Today's Activity</span>
+          <button onclick="switchTab('stock')" class="section-link">View All</button>
+        </div>
+        <div class="card list-card" id="dashActivityList"></div>
       </div>
-      <div class="card list-card" id="dashActivityList"></div>
 
       <!-- Last slip reprint -->
       <div class="card printer-card">
