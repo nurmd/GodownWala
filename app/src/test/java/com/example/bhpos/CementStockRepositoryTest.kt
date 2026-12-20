@@ -234,7 +234,7 @@ class CementStockRepositoryTest {
     }
 
     @Test
-    fun testItemNameLargeWithQtyOnRight() {
+    fun testItemNameLargeWithCenteredQty() {
         val tx = StockTransaction(
             id = "tx_item_size",
             slipNo = "GP-7001",
@@ -263,29 +263,83 @@ class CementStockRepositoryTest {
             )
         )
 
-        // 80mm: name and "bags (MT)" share the 48-col row, qty right-aligned
+        // 80mm: qty sits centred at 0-based column 23 of the 48-col row; the long
+        // name wraps before it; dashes lead from name to qty, none after the qty.
         val preview80 = EscPosSlipGenerator.generatePreviewText(tx, 80)
         val line80 = preview80.lines().first { it.contains("UltraTech") }
         assertEquals(48, line80.length)
-        assertTrue(line80.startsWith("UltraTech Super PPC Cement"))
-        assertTrue(line80.endsWith(" 20 (5.00MT)"))
+        assertTrue(line80.startsWith("UltraTech Super PPC"))
+        val qtyAt80 = line80.indexOf("20")
+        assertEquals((48 - 2) / 2, qtyAt80)
+        assertTrue("name and qty must be joined by a dashed leader", line80.substring(0, qtyAt80).contains("-"))
+        assertEquals("no dashes or text may follow the qty", "", line80.substring(qtyAt80 + 2).trim())
+        val mt80 = preview80.lines().first { it.contains("5.00MT") }
+        assertEquals(48, mt80.length)
+        assertTrue("MT must stay right-aligned at the far right", mt80.endsWith("5.00MT"))
 
-        // 58mm: long name wraps at 20 cols, qty stays on the right of the first line
+        // 58mm: width 32 -> qty "20" centred at 0-based column 15.
         val preview58 = EscPosSlipGenerator.generatePreviewText(tx, 58)
         val line58 = preview58.lines().first { it.contains("UltraTech") }
         assertEquals(32, line58.length)
-        assertTrue(line58.startsWith("UltraTech Super PPC"))
-        assertTrue(line58.endsWith("20 (5.00MT)"))
-        assertTrue(preview58.lines().any { it == "Cement" })
+        assertTrue(line58.startsWith("UltraTech"))
+        val qtyAt58 = line58.indexOf("20")
+        assertEquals((32 - 2) / 2, qtyAt58)
+        assertTrue("name and qty must be joined by a dashed leader", line58.substring(0, qtyAt58).contains("-"))
+        assertEquals("no dashes or text may follow the qty", "", line58.substring(qtyAt58 + 2).trim())
+        val mt58 = preview58.lines().first { it.contains("5.00MT") }
+        assertEquals(32, mt58.length)
+        assertTrue("MT must stay right-aligned at the far right", mt58.endsWith("5.00MT"))
 
-        // ESC/POS: item row uses GS ! 0x10 (double height) and returns to normal after
+        // Short real-world row: Dalmia + qty 1 on 58mm, centred with no trailing dashes.
+        val dalmiaTx = tx.copy(
+            totalBags = 1,
+            totalMetricTons = 0.05,
+            items = listOf(
+                tx.items.first().copy(productName = "Dalmia", quantityBags = 1, metricTons = 0.05)
+            )
+        )
+        val previewDalmia = EscPosSlipGenerator.generatePreviewText(dalmiaTx, 58)
+        val dalmiaLine = previewDalmia.lines().first { it.contains("Dalmia") }
+        assertEquals(32, dalmiaLine.length)
+        assertEquals(15, dalmiaLine.indexOf("1")) // centred on 32 cols (0-based 15)
+        assertEquals("Dalmia ------- 1", dalmiaLine.trimEnd())
+        assertFalse("no dashes after the qty", dalmiaLine.substring(16).contains("-"))
+        val dalmiaMt = previewDalmia.lines().first { it.contains("0.05MT") }
+        assertEquals(32, dalmiaMt.length)
+        assertTrue("MT must stay right-aligned at the far right", dalmiaMt.endsWith("0.05MT"))
+
+        // ESC/POS: name + qty are tall (GS ! 0x01) on one row, then normal-size MT.
+        // GS ! 0x10 (double width) must never be used: it wraps the qty column.
         val raw = String(EscPosSlipGenerator.generateEscPosBytes(tx, 80), Charsets.ISO_8859_1)
-        val bigOn = raw.indexOf("\u001D\u0021\u0010")
-        val nameAt = raw.indexOf("UltraTech Super PPC Cement")
-        val bigOff = raw.indexOf("\u001D\u0021\u0000", bigOn)
-        assertTrue("double-height command must be emitted", bigOn >= 0)
-        assertTrue("item row must be printed in double height", nameAt > bigOn && nameAt < bigOff)
-        assertTrue("qty + MT must be on the item row", raw.indexOf("20 (5.00MT)") in nameAt until bigOff)
+        val nameAt = raw.indexOf("UltraTech Super PPC")
+        val qtyAt = raw.indexOf("20", nameAt)
+        val nlAfterQty = raw.indexOf("\n", qtyAt)
+        val mtAt = raw.indexOf("5.00MT")
+        val tallAt = raw.lastIndexOf("\u001D\u0021\u0001", nameAt)
+        assertTrue("double-width command GS ! 0x10 must not be emitted", raw.indexOf("\u001D\u0021\u0010") < 0)
+        assertTrue("name must be preceded by GS ! 0x01 (tall)", tallAt in 0 until nameAt)
+        assertTrue("qty must share the name line", qtyAt > nameAt && qtyAt < nlAfterQty)
+        assertTrue("name and qty must be joined by a dashed leader", raw.substring(nameAt, qtyAt).contains("-"))
+        assertTrue("no dashes after qty", !raw.substring(qtyAt + 2, nlAfterQty).contains("-"))
+        val normalAt = raw.indexOf("\u001D\u0021\u0000", nlAfterQty)
+        assertTrue("MT must switch to normal size after the tall line", normalAt in nlAfterQty until mtAt)
+        assertTrue("MT must be on its own line", raw.indexOf('\n', mtAt) > mtAt)
+
+        // 58mm physical layout after stripping control sequences
+        val raw58 = String(EscPosSlipGenerator.generateEscPosBytes(tx, 58), Charsets.ISO_8859_1)
+        val text58 = raw58.replace("\u001D\u0021\u0001", "").replace("\u001D\u0021\u0000", "")
+            .replace("\u001B\u0045\u0001", "").replace("\u001B\u0045\u0000", "")
+            .replace("\u001B\u0047\u0001", "").replace("\u001B\u0047\u0000", "")
+        val itemLine58 = text58.lines().first { it.contains("UltraTech") }
+        assertEquals(32, itemLine58.length)
+        assertTrue(itemLine58.startsWith("UltraTech"))
+        val qtyIdx58 = itemLine58.indexOf("20")
+        assertEquals((32 - 2) / 2, qtyIdx58)
+        assertTrue("name and qty must be joined by a dashed leader", itemLine58.substring(0, qtyIdx58).contains("-"))
+        assertEquals("no dashes or text may follow the qty", "", itemLine58.substring(qtyIdx58 + 2).trim())
+        val mtLine58 = text58.lines().first { it.contains("5.00MT") }
+        assertEquals(32, mtLine58.length)
+        assertTrue("MT must stay right-aligned at the far right", mtLine58.endsWith("5.00MT"))
     }
 
     @Test

@@ -129,22 +129,26 @@ object EscPosSlipGenerator {
             sb.append(dividerDash).append("\n")
         }
 
-        // 4. Items Table (names shown large, quantity + MT on the right of the name)
+        // 4. Items Table (names shown large; quantity centred horizontally with a
+        // dashed leader from the name; no dashes after the qty; MT right-aligned below)
         sb.append(twoCol("ITEM / BATCH", "QTY / WT", width)).append("\n")
         sb.append(dividerDash).append("\n")
 
         for (item in tx.items) {
             val nameLine = item.productName.trim().ifBlank { "Item" }
             val wtStr = String.format(Locale.ENGLISH, "%.2f", item.metricTons)
-            val qtyLabel = "${item.quantityBags} (${wtStr}MT)"
-            val nameLimit = (width - qtyLabel.length - 1).coerceAtLeast(1)
-            wrapText(nameLine, nameLimit).forEachIndexed { idx, line ->
+            val qtyStr = "${item.quantityBags}"
+            val mtStr = "${wtStr}MT"
+            val nameLimit = centeredQtyNameLimit(qtyStr, width)
+            val nameLines = wrapText(nameLine, nameLimit)
+            nameLines.forEachIndexed { idx, line ->
                 if (idx == 0) {
-                    sb.append(twoCol(line, qtyLabel, width)).append("\n")
+                    sb.append(centeredQtyLine(line, qtyStr, width)).append("\n")
                 } else {
                     sb.append(line).append("\n")
                 }
             }
+            sb.append(twoCol("", mtStr, width)).append("\n")
             if (options.showBatchBay && paperWidthMm != 58) {
                 sb.append("  [${item.bayLocation} | Batch: ${item.batchNo}]\n")
             } else if (options.showBatchBay && paperWidthMm == 58) {
@@ -190,7 +194,9 @@ object EscPosSlipGenerator {
     private val CMD_DOUBLE_STRIKE_ON = byteArrayOf(0x1B, 0x47, 0x01) // ESC G 1 (Extra bold double-strike)
     private val CMD_DOUBLE_STRIKE_OFF = byteArrayOf(0x1B, 0x47, 0x00) // ESC G 0
     private val CMD_NORMAL_SIZE = byteArrayOf(0x1D, 0x21, 0x00) // GS ! 0 (Normal size)
-    private val CMD_DOUBLE_HEIGHT = byteArrayOf(0x1D, 0x21, 0x10) // GS ! 0x10 (Double height, normal width)
+    // GS ! n: bits 0-3 = height magnification, bits 4-7 = width magnification.
+    // 0x01 = double height, normal width (tall text without doubling the line's column count).
+    private val CMD_DOUBLE_HEIGHT = byteArrayOf(0x1D, 0x21, 0x01)
 
     @JvmOverloads
     fun generateEscPosBytes(
@@ -282,23 +288,34 @@ object EscPosSlipGenerator {
         out.write(CMD_BOLD_OFF)
         out.write((dividerDash + "\n").toByteArray(Charsets.US_ASCII))
 
-        // Items: the product name is printed double-height (taller text, same column
-        // width) so the quantity "(bags) (MT)" fits on the right side of the name line.
+        // Items: the product name and quantity are printed tall (double height, normal
+        // width) on the same line; the quantity sits in the horizontal centre of the
+        // row with a dashed leader from the name to the qty (nothing after the qty).
+        // The weight is a small normal-size line right-aligned on the far right below.
+        // NOTE: GS ! n uses bits 0-3 for height and bits 4-7 for width, so double
+        // height is 0x01 (0x10 would be double WIDTH and would wrap the qty column).
         for (item in tx.items) {
             val nameLine = item.productName.trim().ifBlank { "Item" }
             val wtStr = String.format(Locale.ENGLISH, "%.2f", item.metricTons)
-            val qtyLabel = "${item.quantityBags} (${wtStr}MT)"
-            val nameLimit = (width - qtyLabel.length - 1).coerceAtLeast(1)
+            val qtyStr = "${item.quantityBags}"
+            val mtStr = "${wtStr}MT"
+            val nameLimit = centeredQtyNameLimit(qtyStr, width)
 
             out.write(CMD_BOLD_ON)
             out.write(CMD_DOUBLE_STRIKE_ON)
             out.write(CMD_DOUBLE_HEIGHT)
             wrapText(nameLine, nameLimit).forEachIndexed { idx, line ->
-                val text = if (idx == 0) twoCol(line, qtyLabel, width) else line
-                out.write((text + "\n").toByteArray(Charsets.US_ASCII))
+                if (idx == 0) {
+                    // Name and qty are both tall; leader dashes run from name to qty.
+                    out.write((centeredQtyLine(line, qtyStr, width) + "\n").toByteArray(Charsets.US_ASCII))
+                } else {
+                    out.write((line + "\n").toByteArray(Charsets.US_ASCII))
+                }
             }
+            // Small weight line kept right-aligned at the far right.
             out.write(CMD_NORMAL_SIZE)
             out.write(CMD_DOUBLE_STRIKE_OFF)
+            out.write((twoCol("", mtStr, width) + "\n").toByteArray(Charsets.US_ASCII))
             out.write(CMD_BOLD_OFF)
 
             if (options.showBatchBay && paperWidthMm != 58) {
@@ -474,6 +491,36 @@ object EscPosSlipGenerator {
         } else {
             left + "\n" + right.padStart(width)
         }
+    }
+
+    /**
+     * Start column (0-based) where the centred quantity begins so that it sits in the
+     * horizontal centre of a [width]-column row.
+     */
+    private fun centeredQtyStart(qtyLength: Int, width: Int): Int =
+        ((width - qtyLength) / 2).coerceAtLeast(0)
+
+    /**
+     * Maximum width for the item-name line that still leaves room for a space, at least
+     * one leader dash and a space before the centred quantity.
+     */
+    private fun centeredQtyNameLimit(qty: String, width: Int): Int =
+        (centeredQtyStart(qty.length, width) - 3).coerceAtLeast(1)
+
+    /**
+     * Item row with [left] (name) at the left and [right] (quantity) horizontally
+     * centred, joined by a dashed leader and padded with spaces after the quantity
+     * (no dashes after the qty). e.g. width 32: `Dalmia ------- 1` with `1` at col 16.
+     */
+    private fun centeredQtyLine(left: String, right: String, width: Int): String {
+        val start = centeredQtyStart(right.length, width)
+        val gap = start - left.length
+        val head = when {
+            gap >= 3 -> left + " " + "-".repeat(gap - 2) + " "
+            gap > 0 -> left + " ".repeat(gap)
+            else -> "$left "
+        }
+        return (head + right).padEnd(width)
     }
 
     private fun threeCol(c1: String, c2: String, c3: String, width: Int): String {

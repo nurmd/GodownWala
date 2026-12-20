@@ -253,14 +253,18 @@ html.dark .slip-paper,body.dark .slip-paper{--paper-bg:#151518;--ink:#F5F5F7;--i
 .slip-kv{display:flex;justify-content:space-between;gap:14px;padding:2.5px 0;font-size:11.5px;line-height:1.4;}
 .slip-kv span{color:var(--ink-2);flex:0 0 auto;}
 .slip-kv b{font-weight:600;text-align:right;word-break:break-word;min-width:0;}
-.slip-thead,.slip-irow{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:baseline;}
-.slip-thead{font-size:8px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-2);padding-bottom:6px;border-bottom:1px solid var(--rule);}
+.slip-thead{display:flex;justify-content:space-between;gap:8px;font-size:8px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-2);padding-bottom:6px;border-bottom:1px solid var(--rule);}
 .slip-thead span:nth-child(2){text-align:right;}
 .slip-irow{padding:7px 0;border-bottom:1px dashed var(--rule);}
 .slip-irow:last-child{border-bottom:none;}
-.slip-iname{font-size:15px;font-weight:700;line-height:1.25;word-break:break-word;}
-.slip-isub{font-size:10px;color:var(--ink-2);margin-top:2px;}
-.slip-iqty{text-align:right;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;font-variant-numeric:tabular-nums;white-space:nowrap;}
+.slip-itop{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:baseline;column-gap:6px;}
+.slip-ileft{display:flex;align-items:baseline;gap:6px;min-width:0;}
+.slip-leader{flex:1 1 auto;min-width:10px;align-self:flex-end;margin-bottom:4px;border-bottom:1px dashed var(--rule);}
+.slip-iname{font-size:15px;font-weight:700;line-height:1.25;word-break:break-word;min-width:0;flex:0 1 auto;}
+.slip-ibottom{display:flex;justify-content:space-between;align-items:baseline;gap:12px;}
+.slip-isub{font-size:10px;color:var(--ink-2);margin-top:2px;min-width:0;}
+.slip-iqty{text-align:center;font-family:var(--font);font-size:15px;font-weight:700;line-height:1.25;font-variant-numeric:tabular-nums;white-space:nowrap;}
+.slip-iwt{text-align:right;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9.5px;line-height:1.3;color:var(--ink-2);font-variant-numeric:tabular-nums;white-space:nowrap;margin-top:2px;flex:0 0 auto;}
 .slip-total{display:flex;justify-content:space-between;padding:3px 0;font-size:11.5px;}
 .slip-total span{color:var(--ink-2);}
 .slip-total b{font-weight:600;font-variant-numeric:tabular-nums;}
@@ -311,10 +315,19 @@ function renderReceiptPreview(tx) {
     const qty = Number(it.quantityBags != null ? it.quantityBags : (it.qty || it.bags || 0));
     const mt = Number(it.metricTons != null ? it.metricTons : 0);
     const sub = [it.bayLocation, it.batchNo ? 'Batch ' + it.batchNo : ''].filter(Boolean).join(' \u00B7 ');
-    const qtyLabel = mt > 0 ? `${qty} (${mt.toFixed(2)}MT)` : `${qty}`;
+    const mtLabel = mt > 0 ? `${mt.toFixed(2)}MT` : '';
     return `<div class="slip-irow">
-        <div><div class="slip-iname">${esc(String(name))}</div>${sub ? `<div class="slip-isub">${esc(sub)}</div>` : ''}</div>
-        <div class="slip-iqty">${esc(qtyLabel)}</div>
+        <div class="slip-itop">
+          <div class="slip-ileft">
+            <span class="slip-iname">${esc(String(name))}</span>
+            <span class="slip-leader"></span>
+          </div>
+          <div class="slip-iqty">${qty}</div>
+        </div>
+        ${(sub || mtLabel) ? `<div class="slip-ibottom">
+          <div class="slip-isub">${sub ? esc(sub) : ''}</div>
+          <div class="slip-iwt">${mtLabel ? esc(mtLabel) : ''}</div>
+        </div>` : ''}
       </div>`;
   }).join('') : `<div class="slip-irow"><div class="slip-iname" style="color:var(--ink-2)">No items on this slip</div></div>`;
 

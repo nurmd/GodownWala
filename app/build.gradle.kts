@@ -8,8 +8,8 @@ android {
     namespace = "com.example.bhpos"
     compileSdk = 35
 
-    val vCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 24
-    val vName = System.getenv("VERSION_NAME") ?: "1.1.17"
+    val vCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 25
+    val vName = System.getenv("VERSION_NAME") ?: "1.1.18"
 
     defaultConfig {
         applicationId = "com.example.bhpos"
