@@ -234,6 +234,113 @@ class CementStockRepositoryTest {
     }
 
     @Test
+    fun testItemNameLargeWithQtyOnRight() {
+        val tx = StockTransaction(
+            id = "tx_item_size",
+            slipNo = "GP-7001",
+            type = TransactionType.OUTWARD,
+            timestamp = 1729000000000L,
+            partyName = "Test Party",
+            vehicleNo = "KA-01-AB-1234",
+            driverName = "Ravi",
+            driverPhone = "+91 90000-00000",
+            challanNo = "DC-1",
+            ewbNo = "EWB-1",
+            destinationSite = "Site A",
+            totalBags = 20,
+            totalMetricTons = 5.0,
+            totalAmount = 1000.0,
+            items = listOf(
+                StockTransactionItem(
+                    productId = "p1",
+                    productName = "UltraTech Super PPC Cement",
+                    quantityBags = 20,
+                    metricTons = 5.0,
+                    ratePerBag = 50.0,
+                    batchNo = "B-77",
+                    bayLocation = "Bay A1"
+                )
+            )
+        )
+
+        // 80mm: name and "bags (MT)" share the 48-col row, qty right-aligned
+        val preview80 = EscPosSlipGenerator.generatePreviewText(tx, 80)
+        val line80 = preview80.lines().first { it.contains("UltraTech") }
+        assertEquals(48, line80.length)
+        assertTrue(line80.startsWith("UltraTech Super PPC Cement"))
+        assertTrue(line80.endsWith(" 20 (5.00MT)"))
+
+        // 58mm: long name wraps at 20 cols, qty stays on the right of the first line
+        val preview58 = EscPosSlipGenerator.generatePreviewText(tx, 58)
+        val line58 = preview58.lines().first { it.contains("UltraTech") }
+        assertEquals(32, line58.length)
+        assertTrue(line58.startsWith("UltraTech Super PPC"))
+        assertTrue(line58.endsWith("20 (5.00MT)"))
+        assertTrue(preview58.lines().any { it == "Cement" })
+
+        // ESC/POS: item row uses GS ! 0x10 (double height) and returns to normal after
+        val raw = String(EscPosSlipGenerator.generateEscPosBytes(tx, 80), Charsets.ISO_8859_1)
+        val bigOn = raw.indexOf("\u001D\u0021\u0010")
+        val nameAt = raw.indexOf("UltraTech Super PPC Cement")
+        val bigOff = raw.indexOf("\u001D\u0021\u0000", bigOn)
+        assertTrue("double-height command must be emitted", bigOn >= 0)
+        assertTrue("item row must be printed in double height", nameAt > bigOn && nameAt < bigOff)
+        assertTrue("qty + MT must be on the item row", raw.indexOf("20 (5.00MT)") in nameAt until bigOff)
+    }
+
+    @Test
+    fun testSlipNumberUsesDatePlusIncrement() = runBlocking {
+        val day = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 20, 10, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        // 20 Dec 2026 -> 261220-1, -2, -3 ...
+        assertEquals("261220-1", repository.nextSlipNo(day))
+
+        val stockIn = repository.recordStockIn("ultratech_ppc", 10, "B1", "Bay A1", day)
+        assertTrue(stockIn.isSuccess)
+        assertEquals("261220-1", stockIn.getOrNull())
+        assertEquals("261220-2", repository.nextSlipNo(day))
+
+        val slipNo = repository.nextSlipNo(day)
+        assertEquals("261220-2", slipNo)
+        val tx = StockTransaction(
+            id = "test_tx_dated",
+            slipNo = slipNo,
+            type = TransactionType.OUTWARD,
+            timestamp = day,
+            partyName = "Dated Party",
+            vehicleNo = "MH-12-AB-1234",
+            driverName = "Suresh",
+            driverPhone = "+91 98000-11111",
+            challanNo = "CH-002",
+            ewbNo = "EWB-002",
+            destinationSite = "Site B",
+            totalBags = 5,
+            totalMetricTons = 0.25,
+            totalAmount = 1900.0,
+            items = listOf(
+                StockTransactionItem(
+                    productId = "ultratech_ppc",
+                    productName = "UltraTech Super PPC",
+                    quantityBags = 5,
+                    metricTons = 0.25,
+                    ratePerBag = 380.0,
+                    batchNo = "UT-24-OCT-01",
+                    bayLocation = "Bay A1"
+                )
+            )
+        )
+        assertTrue(repository.recordDispatch(tx).isSuccess)
+        assertEquals("261220-3", repository.nextSlipNo(day))
+
+        // A new day starts again from 1
+        val nextDay = day + 24L * 60 * 60 * 1000
+        assertEquals("261221-1", repository.nextSlipNo(nextDay))
+    }
+
+    @Test
     fun testBluetoothTestSlipGeneration() {
         val printerName = "POS-80C Mobile Thermal"
         val mac = "66:32:B1:84:DE:09"

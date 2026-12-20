@@ -17,6 +17,12 @@ interface CementStockRepository {
     fun getTransactionsFlow(): Flow<List<StockTransaction>>
     fun getCurrentTransactions(): List<StockTransaction>
     suspend fun getTransactionBySlipNo(slipNo: String): StockTransaction?
+    /**
+     * Next slip number for the calendar day of [timestampMs]: `YYMMDD-N`
+     * (e.g. `261220-1`, `261220-2`), where N continues from the highest
+     * existing slip number for that day.
+     */
+    suspend fun nextSlipNo(timestampMs: Long): String
     suspend fun recordDispatch(transaction: StockTransaction): Result<StockTransaction>
     suspend fun updateDispatch(transaction: StockTransaction): Result<StockTransaction>
     suspend fun recordStockIn(productId: String, bags: Int, batchNo: String, bayLocation: String, timestampMs: Long = 0L): Result<String>

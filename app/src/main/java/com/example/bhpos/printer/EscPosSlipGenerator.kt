@@ -129,17 +129,22 @@ object EscPosSlipGenerator {
             sb.append(dividerDash).append("\n")
         }
 
-        // 4. Items Table
-        if (paperWidthMm == 58) {
-            sb.append(threeCol("ITEM", "QTY", "WT", width)).append("\n")
-        } else {
-            sb.append(threeCol("ITEM / BATCH", "QTY", "WEIGHT", width)).append("\n")
-        }
+        // 4. Items Table (names shown large, quantity + MT on the right of the name)
+        sb.append(twoCol("ITEM / BATCH", "QTY / WT", width)).append("\n")
         sb.append(dividerDash).append("\n")
 
         for (item in tx.items) {
-            val nameLine = item.productName
-            sb.append(threeCol(nameLine, "${item.quantityBags}", String.format(Locale.ENGLISH, "%.2f", item.metricTons), width)).append("\n")
+            val nameLine = item.productName.trim().ifBlank { "Item" }
+            val wtStr = String.format(Locale.ENGLISH, "%.2f", item.metricTons)
+            val qtyLabel = "${item.quantityBags} (${wtStr}MT)"
+            val nameLimit = (width - qtyLabel.length - 1).coerceAtLeast(1)
+            wrapText(nameLine, nameLimit).forEachIndexed { idx, line ->
+                if (idx == 0) {
+                    sb.append(twoCol(line, qtyLabel, width)).append("\n")
+                } else {
+                    sb.append(line).append("\n")
+                }
+            }
             if (options.showBatchBay && paperWidthMm != 58) {
                 sb.append("  [${item.bayLocation} | Batch: ${item.batchNo}]\n")
             } else if (options.showBatchBay && paperWidthMm == 58) {
@@ -185,6 +190,7 @@ object EscPosSlipGenerator {
     private val CMD_DOUBLE_STRIKE_ON = byteArrayOf(0x1B, 0x47, 0x01) // ESC G 1 (Extra bold double-strike)
     private val CMD_DOUBLE_STRIKE_OFF = byteArrayOf(0x1B, 0x47, 0x00) // ESC G 0
     private val CMD_NORMAL_SIZE = byteArrayOf(0x1D, 0x21, 0x00) // GS ! 0 (Normal size)
+    private val CMD_DOUBLE_HEIGHT = byteArrayOf(0x1D, 0x21, 0x10) // GS ! 0x10 (Double height, normal width)
 
     @JvmOverloads
     fun generateEscPosBytes(
@@ -270,23 +276,28 @@ object EscPosSlipGenerator {
         }
 
         // 4. Items Table Header
-        val headerCol = if (paperWidthMm == 58) threeCol("ITEM", "QTY", "WT", width) else threeCol("ITEM / BATCH", "QTY", "WEIGHT", width)
+        val headerCol = twoCol("ITEM / BATCH", "QTY / WT", width)
         out.write(CMD_BOLD_ON)
         out.write((headerCol + "\n").toByteArray(Charsets.US_ASCII))
         out.write(CMD_BOLD_OFF)
         out.write((dividerDash + "\n").toByteArray(Charsets.US_ASCII))
 
-        // Items and Quantity - BOLD AND LARGE
+        // Items: the product name is printed double-height (taller text, same column
+        // width) so the quantity "(bags) (MT)" fits on the right side of the name line.
         for (item in tx.items) {
-            val nameLine = item.productName
-            val qtyStr = "${item.quantityBags}"
+            val nameLine = item.productName.trim().ifBlank { "Item" }
             val wtStr = String.format(Locale.ENGLISH, "%.2f", item.metricTons)
+            val qtyLabel = "${item.quantityBags} (${wtStr}MT)"
+            val nameLimit = (width - qtyLabel.length - 1).coerceAtLeast(1)
 
-            // Print Item Line and Quantity in crisp, heavy bold without vertical stretching
-            out.write(CMD_NORMAL_SIZE)
             out.write(CMD_BOLD_ON)
             out.write(CMD_DOUBLE_STRIKE_ON)
-            out.write((threeCol(nameLine, qtyStr, wtStr, width) + "\n").toByteArray(Charsets.US_ASCII))
+            out.write(CMD_DOUBLE_HEIGHT)
+            wrapText(nameLine, nameLimit).forEachIndexed { idx, line ->
+                val text = if (idx == 0) twoCol(line, qtyLabel, width) else line
+                out.write((text + "\n").toByteArray(Charsets.US_ASCII))
+            }
+            out.write(CMD_NORMAL_SIZE)
             out.write(CMD_DOUBLE_STRIKE_OFF)
             out.write(CMD_BOLD_OFF)
 
@@ -474,5 +485,42 @@ object EscPosSlipGenerator {
         val trimmedC2 = c2.padStart(col2Width)
         val trimmedC3 = c3.padStart(col3Width)
         return trimmedC1 + trimmedC2 + trimmedC3
+    }
+
+    /**
+     * Word-wraps [text] to [maxWidth] columns (used for the double-size item name lines,
+     * which have half the printer's column count). Long words are split hard.
+     */
+    private fun wrapText(text: String, maxWidth: Int): List<String> {
+        val limit = maxOf(1, maxWidth)
+        val words = text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.isEmpty()) return listOf("")
+        val lines = mutableListOf<String>()
+        val cur = StringBuilder()
+        fun flush() {
+            if (cur.isNotEmpty()) {
+                lines.add(cur.toString())
+                cur.setLength(0)
+            }
+        }
+        for (raw in words) {
+            var word = raw
+            while (word.length > limit) {
+                flush()
+                lines.add(word.substring(0, limit))
+                word = word.substring(limit)
+            }
+            if (word.isEmpty()) continue
+            if (cur.isEmpty()) {
+                cur.append(word)
+            } else if (cur.length + 1 + word.length <= limit) {
+                cur.append(' ').append(word)
+            } else {
+                flush()
+                cur.append(word)
+            }
+        }
+        flush()
+        return lines
     }
 }

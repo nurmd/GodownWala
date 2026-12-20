@@ -914,7 +914,8 @@ class MainActivity : Activity() {
                     return response.toString()
                 }
 
-                val slipNo = "GP-${System.currentTimeMillis()}"
+                val nowMs = System.currentTimeMillis()
+                val slipNo = runBlocking { repository.nextSlipNo(nowMs) }
                 val mt = (bags * product.weightPerBagKg) / 1000.0
                 val amount = bags * product.defaultRatePerBag
 
@@ -931,10 +932,10 @@ class MainActivity : Activity() {
                 val (resolvedParty, resolvedCustPhone) = parsePartyAndPhone(partyName)
 
                 val tx = StockTransaction(
-                    id = "tx_${System.currentTimeMillis()}_${(0..9999).random()}",
+                    id = "tx_${nowMs}_${(0..9999).random()}",
                     slipNo = slipNo,
                     type = TransactionType.OUTWARD,
-                    timestamp = System.currentTimeMillis(),
+                    timestamp = nowMs,
                     partyName = resolvedParty,
                     vehicleNo = "MH-12-QZ-4891",
                     driverName = "Express Dispatch",
@@ -1199,11 +1200,11 @@ class MainActivity : Activity() {
 
                 val (resolvedParty, resolvedCustPhone) = parsePartyAndPhone(partyName, customerPhone)
 
-                // Slip number follows creation order; the slip date can be
-                // back-dated from the picker, so it is stored separately.
+                // Slip number is YYMMDD-N for the slip's date; the slip date can
+                // be back-dated from the picker, so the number follows that day.
                 val nowMs = System.currentTimeMillis()
                 val slipTs = if (timestampMs > 0) timestampMs.toLong() else nowMs
-                val slipNo = "GP-$nowMs"
+                val slipNo = runBlocking { repository.nextSlipNo(slipTs) }
                 val tx = StockTransaction(
                     id = "tx_${nowMs}_${(0..9999).random()}",
                     slipNo = slipNo,

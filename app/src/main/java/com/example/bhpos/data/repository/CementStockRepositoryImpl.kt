@@ -110,6 +110,28 @@ class CementStockRepositoryImpl constructor() : CementStockRepository {
         }
     }
 
+    override suspend fun nextSlipNo(timestampMs: Long): String {
+        mutex.withLock {
+            return buildNextSlipNo(timestampMs)
+        }
+    }
+
+    /**
+     * Slip numbers are `YYMMDD-N` (e.g. `261220-1`). N is the next counter for
+     * that calendar day across every slip already known locally (in-memory list
+     * includes the cloud-synced cache), so dispatch and stock-in never collide.
+     * Caller must hold [mutex].
+     */
+    private fun buildNextSlipNo(timestampMs: Long): String {
+        val day = java.text.SimpleDateFormat("yyMMdd", java.util.Locale.ENGLISH)
+            .format(java.util.Date(if (timestampMs > 0L) timestampMs else System.currentTimeMillis()))
+        val pattern = Regex("^" + Regex.escape(day) + "-(\\d+)$")
+        val maxSeq = _transactions.value
+            .mapNotNull { pattern.matchEntire(it.slipNo.trim())?.groupValues?.getOrNull(1)?.toIntOrNull() }
+            .maxOrNull() ?: 0
+        return "$day-${maxSeq + 1}"
+    }
+
     override suspend fun getLastSlip(): StockTransaction? {
         mutex.withLock {
             return _transactions.value.maxByOrNull { it.timestamp }
@@ -247,7 +269,7 @@ class CementStockRepositoryImpl constructor() : CementStockRepository {
             val updatedProduct = currentList[index]
             val nowMs = System.currentTimeMillis()
             val slipTs = if (timestampMs > 0L) timestampMs else nowMs
-            val newSlipNo = "GRN-$nowMs"
+            val newSlipNo = buildNextSlipNo(slipTs)
             val newTx = StockTransaction(
                 id = "tx_${nowMs}_${(0..9999).random()}",
                 slipNo = newSlipNo,
